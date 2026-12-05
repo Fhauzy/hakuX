@@ -2,6 +2,8 @@ name: Build APK (prebuilt core)
 
 # Builds only the Android app (Kotlin). The native core libraries are taken from
 # a hakuX APK committed in the repository root, so no NDK build is needed.
+# The controller fix is applied here, to the last complete copy of each file in
+# the repository's history, so nothing large has to be pasted into the repo.
 on:
   workflow_dispatch:
 
@@ -10,6 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-java@v4
         with:
@@ -25,6 +29,69 @@ jobs:
           yes | "$SDKM" --licenses > /dev/null || true
           "$SDKM" "platforms;android-36" "build-tools;36.1.0" || sudo -E "$SDKM" "platforms;android-36" "build-tools;36.1.0"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+
+      - name: Restore complete Kotlin files and apply the controller fix
+        run: |
+          set -e
+          BASE=android/app/src/main/java/com/rfandango/haku_x
+          # newest version in history that is complete (has its end-of-file marker)
+          restore() {
+            f="$1"; marker="$2"
+            for sha in $(git log --format=%H -- "$f"); do
+              git show "$sha:$f" > /tmp/candidate.kt 2>/dev/null || continue
+              if grep -qF "$marker" /tmp/candidate.kt; then
+                cp /tmp/candidate.kt "$f"
+                echo "restored $f from ${sha:0:7}"
+                return 0
+              fi
+            done
+            echo "no complete version of $f found in history"
+            return 1
+          }
+          restore "$BASE/NativeCoreActivity.kt" "external fun nativeSetCheat"
+          restore "$BASE/data/Controllers.kt" "fun label(b: Binding)"
+          python3 - <<'PY'
+          base = "android/app/src/main/java/com/rfandango/haku_x/"
+
+          # 1) SDL's HIDAPI driver must not claim the wired controller
+          p = base + "NativeCoreActivity.kt"
+          s = open(p).read()
+          if "SDL_JOYSTICK_HIDAPI" not in s:
+              old = ("  override fun getArguments(): Array<String> {\n"
+                     "    val args = mutableListOf(discArg, hddDir().absolutePath)\n")
+              assert s.count(old) == 1, "getArguments() not found as expected"
+              new = ("  override fun getArguments(): Array<String> {\n"
+                     "    /* SDL's HIDAPI driver claims a wired PlayStation/Xbox controller over USB and\n"
+                     "     * detaches Android's driver, so PadRouter never sees it. Off: it stays a normal\n"
+                     "     * Android gamepad. (SDL reads a hint's environment variable when none is set.) */\n"
+                     "    runCatching {\n"
+                     "      SDLActivity.nativeSetenv(\"SDL_JOYSTICK_HIDAPI\", \"0\")\n"
+                     "      SDLActivity.nativeSetenv(\"SDL_JOYSTICK_HIDAPI_PS4\", \"0\")\n"
+                     "      SDLActivity.nativeSetenv(\"SDL_JOYSTICK_HIDAPI_PS5\", \"0\")\n"
+                     "      SDLActivity.nativeSetenv(\"SDL_JOYSTICK_HIDAPI_PS3\", \"0\")\n"
+                     "      SDLActivity.nativeSetenv(\"SDL_JOYSTICK_HIDAPI_XBOX\", \"0\")\n"
+                     "    }\n"
+                     "    val args = mutableListOf(discArg, hddDir().absolutePath)\n")
+              open(p, "w").write(s.replace(old, new))
+              print("patched NativeCoreActivity.kt")
+
+          # 2) accept a pad that reports a hat but no analog sticks
+          p = base + "data/Controllers.kt"
+          s = open(p).read()
+          if "val hat = d.getMotionRange(MotionEvent.AXIS_HAT_X)" not in s:
+              old = ("    return d.getMotionRange(MotionEvent.AXIS_X) != null"
+                     " && d.getMotionRange(MotionEvent.AXIS_Y) != null\n")
+              assert s.count(old) == 1, "isGameController() return not found as expected"
+              new = ("    val sticks = d.getMotionRange(MotionEvent.AXIS_X) != null"
+                     " && d.getMotionRange(MotionEvent.AXIS_Y) != null\n"
+                     "    val hat = d.getMotionRange(MotionEvent.AXIS_HAT_X) != null"
+                     " && d.getMotionRange(MotionEvent.AXIS_HAT_Y) != null\n"
+                     "    return sticks || hat\n")
+              open(p, "w").write(s.replace(old, new))
+              print("patched Controllers.kt")
+          PY
+          grep -c "SDL_JOYSTICK_HIDAPI" "$BASE/NativeCoreActivity.kt"
+          wc -l "$BASE/NativeCoreActivity.kt" "$BASE/data/Controllers.kt"
 
       - name: Take the native libraries from the APK in the repo root
         run: |
