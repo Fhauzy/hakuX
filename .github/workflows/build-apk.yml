@@ -1,0 +1,47 @@
+name: Build APK (prebuilt core)
+
+# Builds only the Android app (Kotlin). The native core libraries are taken from
+# a hakuX APK committed in the repository root, so no NDK build is needed.
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install SDK 36
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.1.0"
+
+      - name: Take the native libraries from the APK in the repo root
+        run: |
+          set -e
+          APK=$(ls *.apk | head -n 1)
+          echo "Using $APK"
+          mkdir -p /tmp/apk android/app/src/main/jniLibs/arm64-v8a
+          unzip -o "$APK" 'lib/arm64-v8a/*.so' -d /tmp/apk
+          for f in libhakuxcore libSDL3 libhook_impl libmain_hook libgsl_alloc_hook libkgsl_context_hook libfile_redirect_hook; do
+            cp "/tmp/apk/lib/arm64-v8a/$f.so" android/app/src/main/jniLibs/arm64-v8a/
+          done
+          ls -la android/app/src/main/jniLibs/arm64-v8a
+
+      - name: Build the debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hakuX-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
