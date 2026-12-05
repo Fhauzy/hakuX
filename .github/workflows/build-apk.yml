@@ -89,6 +89,25 @@ jobs:
                      "    return sticks || hat\n")
               open(p, "w").write(s.replace(old, new))
               print("patched Controllers.kt")
+
+          # 3) a PS3 pad is named "... Motion Sensors" by Android: the name filter threw it out
+          p = base + "data/Controllers.kt"
+          s = open(p).read()
+          if "hasPadKeys" not in s:
+              old = ("    if (listOf(\"accelerometer\", \"gyroscope\", \"sensor\", \"gpio\", \"uinput\")"
+                     ".any { it in name }) return false\n")
+              assert s.count(old) == 1, "name filter not found as expected"
+              new = ("    if (listOf(\"gpio\", \"uinput\").any { it in name }) return false\n"
+                     "    /* A motion-sensor companion device has no pad buttons. A PS3 pad's own device\n"
+                     "     * can be named \"... Motion Sensors\" and has them: that one is the controller. */\n"
+                     "    val hasPadKeys = d.hasKeys(\n"
+                     "      KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_X,\n"
+                     "      KeyEvent.KEYCODE_BUTTON_Y, KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_BUTTON_SELECT,\n"
+                     "      KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R1,\n"
+                     "    ).any { it }\n"
+                     "    if (!hasPadKeys && listOf(\"accelerometer\", \"gyroscope\", \"sensor\").any { it in name }) return false\n")
+              open(p, "w").write(s.replace(old, new))
+              print("patched Controllers.kt (name filter)")
           PY
           grep -c "SDL_JOYSTICK_HIDAPI" "$BASE/NativeCoreActivity.kt"
           wc -l "$BASE/NativeCoreActivity.kt" "$BASE/data/Controllers.kt"
